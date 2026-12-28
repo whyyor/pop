@@ -6,6 +6,7 @@ A small, fast app launcher for macOS with an NvChad look. One Swift file, no dep
 
 - Opens as a single search line; apps show up as you type
 - Fuzzy search: `dvr` finds **D**a**V**inci **R**esolve
+- Calculator: type `24+4`, `24 plus 4`, `20% of 80` or `sqrt(2)`; Enter copies the answer
 - Apps you open often move up; the boost halves every week
 - Takes the keyboard without deactivating the app you're in
 - About 20 to 30 MB of memory (macOS footprint, measured on macOS 27)
@@ -33,7 +34,7 @@ The interface uses JetBrainsMono Nerd Font Mono. Without it, text falls back to 
 | Key | Action |
 |---|---|
 | `↑` `↓`, `Tab`, `Ctrl-n/p`, `Ctrl-j/k` | Move |
-| `Enter`, click | Open the app, or switch to it |
+| `Enter`, click | Open the app, switch to it, or copy the answer |
 | `Ctrl-w` / `Ctrl-u` | Delete a word / clear |
 | `Esc` | Close |
 
@@ -50,6 +51,7 @@ Set `POP_ICONS` to use another folder.
 pop                        toggle the window
 pop daemon [--key combo]   run in the background
 pop search <text>          print the ranking with scores
+pop calc <math>            print the answer
 pop shot <file.png> [text] save a picture of the window
 ```
 

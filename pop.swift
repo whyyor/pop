@@ -1,5 +1,5 @@
 // pop: a small app launcher in blink's NvChad look (replaces Spotlight's cmd+space)
-// pop daemon [--key cmd+space] | pop (toggle) | pop search <text> | pop shot <file.png> [text]
+// pop daemon [--key cmd+space] | pop (toggle) | pop search <text> | pop calc <math> | pop shot <file.png> [text]
 import AppKit
 import Carbon.HIToolbox
 import notify
@@ -60,6 +60,98 @@ func fuzzy(_ query: String, _ name: String) -> Match? {
     var hits = [end], j = end
     for i in stride(from: q.count - 1, to: 0, by: -1) { j = from[i][j]; hits.append(j) }
     return Match(score: best[q.count - 1][end] - Double(n.count) * 0.05, hits: hits.reversed())
+}
+
+// MARK: calculator
+
+// one function per level: sum -> product -> sign -> power -> value, so * binds tighter than + by itself
+struct Calculator {
+    private var s: [Character], i = 0, operators = 0
+
+    // nil when it isn't math; `sure` is false for a lone number, which could still be an app name
+    static func solve(_ text: String) -> (value: Double, sure: Bool)? {
+        var t = text.lowercased()
+        for (word, op) in [("multiplied by", "*"), ("divided by", "/"), ("plus", "+"), ("minus", "-"), ("times", "*"), (" of ", "*"), ("×", "*"), ("÷", "/"), ("−", "-"), ("**", "^")] {
+            t = t.replacingOccurrences(of: word, with: op)
+        }
+        t = t.replacingOccurrences(of: #"(?<=\d),(?=\d{3})"#, with: "", options: .regularExpression)
+        t.removeAll { $0 == " " || $0 == "=" }
+        guard t.count <= 200, t.contains(where: \.isNumber) || t.contains("pi") else { return nil }
+        // still typing: "24+" and "2*(3+4" already show an answer
+        var unfinished = false
+        while let c = t.last, "+-*/^(x.".contains(c) { t.removeLast(); unfinished = true }
+        var p = Calculator(s: Array(t))
+        guard let v = p.sum(), p.i == p.s.count, v.isFinite else { return nil }
+        return (v, p.operators > 0 || unfinished)
+    }
+
+    private init(s: [Character]) { self.s = s }
+    private mutating func take(_ options: String) -> Character? {
+        guard i < s.count, options.contains(s[i]) else { return nil }
+        i += 1
+        return s[i - 1]
+    }
+    private mutating func take(word: String) -> Bool {
+        guard s[i...].starts(with: word) else { return false }
+        i += word.count
+        return true
+    }
+
+    private mutating func sum() -> Double? {
+        guard var v = product()?.value else { return nil }
+        while let op = take("+-") {
+            guard let r = product() else { return nil }
+            operators += 1
+            let by = r.percent ? v * r.value : r.value      // 200 + 10% is 220
+            v += op == "+" ? by : -by
+        }
+        return v
+    }
+    private mutating func product() -> (value: Double, percent: Bool)? {
+        guard var v = signed() else { return nil }
+        while let op = take("*/x") {
+            guard let r = signed() else { return nil }
+            operators += 1
+            v = (op == "/" ? v.value / r.value : v.value * r.value, false)
+        }
+        return v
+    }
+    private mutating func signed() -> (value: Double, percent: Bool)? {
+        if take("-") != nil { return signed().map { (-$0.value, $0.percent) } }
+        return power()
+    }
+    private mutating func power() -> (value: Double, percent: Bool)? {
+        guard let base = value() else { return nil }
+        if take("^") != nil {
+            guard let e = signed() else { return nil }
+            operators += 1
+            return (pow(base, e.value), false)
+        }
+        if take("%") != nil { operators += 1; return (base / 100, true) }
+        return (base, false)
+    }
+    private mutating func value() -> Double? {
+        if take("(") != nil {
+            guard let v = sum() else { return nil }
+            return take(")") != nil || i == s.count ? v : nil
+        }
+        if take(word: "sqrt") { operators += 1; return value().map { $0.squareRoot() } }
+        if take(word: "pi") { return .pi }
+        let start = i
+        while take("0123456789.") != nil {}
+        return start == i ? nil : Double(String(s[start..<i]))
+    }
+
+    static func format(_ v: Double, grouped: Bool) -> String {
+        if v != 0, abs(v) >= 1e15 || abs(v) < 1e-9 { return String(format: "%.10g", v) }
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "en_US")
+        f.numberStyle = .decimal
+        f.usesGroupingSeparator = grouped
+        f.maximumFractionDigits = 10
+        let s = f.string(from: v as NSNumber) ?? "\(v)"
+        return s == "-0" ? "0" : s
+    }
 }
 
 // MARK: apps
@@ -140,14 +232,14 @@ final class LauncherView: NSView {
     var onClose: () -> Void = {}, onResize: () -> Void = {}
     private let usage = Usage()
     private var apps: [AppItem] = [], running: Set<String> = [], rows: [Row] = [], icons: [String: NSImage] = [:]
-    private var query = "", selected = 0, top = 0
+    private var query = "", selected = 0, top = 0, answer: Double?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     // just the search line until you type
-    var height: CGFloat { query.isEmpty ? Self.head : Self.head + CGFloat(max(1, min(rows.count, Self.maxRows))) * Self.rowH + Self.foot }
+    var height: CGFloat { query.isEmpty ? Self.head : Self.head + CGFloat(answer != nil ? 1 : max(1, min(rows.count, Self.maxRows))) * Self.rowH + Self.foot }
 
     func reset(_ text: String = "") {
         apps = scanApps()
@@ -158,6 +250,8 @@ final class LauncherView: NSView {
 
     private func refilter() {
         rows = query.isEmpty ? [] : rank(query, apps, usage, running: running)
+        answer = Calculator.solve(query).flatMap { $0.sure || rows.isEmpty ? $0.value : nil }
+        if answer != nil { rows = [] }
         selected = 0
         top = 0
         onResize()
@@ -172,6 +266,12 @@ final class LauncherView: NSView {
     }
 
     private func open() {
+        if let answer {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(Calculator.format(answer, grouped: false), forType: .string)
+            onClose()
+            return
+        }
         guard rows.indices.contains(selected) else { return }
         let app = rows[selected].app
         usage.record(app)
@@ -226,7 +326,7 @@ final class LauncherView: NSView {
         return rows.indices.contains(i) ? i : nil
     }
     override func mouseMoved(with e: NSEvent) { if let i = row(at: e), i != selected { selected = i; needsDisplay = true } }
-    override func mouseUp(with e: NSEvent) { if let i = row(at: e) { selected = i; open() } }
+    override func mouseUp(with e: NSEvent) { if answer != nil { open() } else if let i = row(at: e) { selected = i; open() } }
 
     // your own icons: <app name in lowercase>.icns or .png in the icons folder
     private func customIcon(_ path: String) -> NSImage? {
@@ -289,7 +389,13 @@ final class LauncherView: NSView {
     }
 
     private func drawResults(_ w: CGFloat) {
-        if rows.isEmpty {
+        if let answer {
+            let r = NSRect(x: 0, y: Self.head, width: w, height: Self.rowH)
+            fill(Chad.one2, r)
+            fill(Chad.green, NSRect(x: 0, y: r.minY, width: 3, height: r.height))
+            text(styled("\u{F01FC}", 20, Chad.green), x: 18, in: r)
+            text(styled(Calculator.format(answer, grouped: true), 17, Chad.fg, bold: true), x: 52, in: r)
+        } else if rows.isEmpty {
             text(styled("No app matches", 14, Chad.grey), x: 18, in: NSRect(x: 0, y: Self.head, width: w, height: Self.rowH))
         }
         for (slot, i) in (top..<min(top + Self.maxRows, rows.count)).enumerated() {
@@ -312,12 +418,12 @@ final class LauncherView: NSView {
         // statusline: mode block, count, action block
         let foot = NSRect(x: 0, y: bounds.height - Self.foot, width: w, height: Self.foot)
         fill(Chad.black2, foot)
-        let mode = styled(" LAUNCH ", 12, Chad.black, bold: true)
-        fill(rows.isEmpty ? Chad.red : Chad.purple, NSRect(x: 0, y: foot.minY, width: mode.size().width + 8, height: foot.height))
+        let mode = styled(answer != nil ? " CALC " : " LAUNCH ", 12, Chad.black, bold: true)
+        fill(answer != nil ? Chad.green : rows.isEmpty ? Chad.red : Chad.purple, NSRect(x: 0, y: foot.minY, width: mode.size().width + 8, height: foot.height))
         let x = text(mode, x: 4, in: foot) + 20
-        text(styled("\(rows.count)/\(apps.count)", 12, Chad.grey), x: x, in: foot)
+        if answer == nil { text(styled("\(rows.count)/\(apps.count)", 12, Chad.grey), x: x, in: foot) }
         let isRunning = rows.indices.contains(selected) && running.contains(rows[selected].app.path)
-        let action = styled(isRunning ? " switch " : " open ", 12, Chad.fg)
+        let action = styled(answer != nil ? " copy " : isRunning ? " switch " : " open ", 12, Chad.fg)
         let key = styled(" \u{F0311} ", 12, Chad.black, bold: true)
         let aw = action.size().width, kw = key.size().width
         fill(Chad.light, NSRect(x: w - aw, y: foot.minY, width: aw, height: foot.height))
@@ -391,6 +497,10 @@ case "search":
     let q = args.dropFirst().joined(separator: " ")
     for r in rank(q, scanApps(), Usage(), running: []).prefix(8) { print(String(format: "%6.2f  %@", r.score, r.app.name)) }
 
+case "calc":
+    guard let r = Calculator.solve(args.dropFirst().joined(separator: " ")) else { print("not math"); exit(1) }
+    print(Calculator.format(r.value, grouped: false))
+
 case "shot" where args.count > 1:
     let v = LauncherView(frame: NSRect(x: 0, y: 0, width: LauncherView.width, height: 400))
     v.reset(args.dropFirst(2).joined(separator: " "))
@@ -416,6 +526,6 @@ case "daemon":
     app.run()
 
 default:
-    print("usage: pop [toggle] | daemon [--key cmd+space] | search <text> | shot <file.png> [text]")
+    print("usage: pop [toggle] | daemon [--key cmd+space] | search <text> | calc <math> | shot <file.png> [text]")
     exit(1)
 }
