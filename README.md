@@ -4,11 +4,39 @@ A small, fast launcher for macOS with an NvChad look. One Swift file, no depende
 
 ![pop](screenshot.png)
 
+## Why
+
+On macOS 27, Spotlight's search window is part of an app called "Siri AI". It stays open in the background even with Siri
+turned off, and it grew to over 160 MB on my Mac.
+
+I wanted a launcher that uses less memory and looks like the rest of my setup (NvChad, terminal apps), so I made `pop`:
+
+| | Memory |
+|---|---|
+| Siri AI (Spotlight's window), restarted and not used | 62 MB |
+| Siri AI, after a few hours | 162 to 170 MB |
+| `pop`, just started | about 13 MB |
+| `pop`, after use | about 20 to 40 MB |
+
+Measured with macOS's `footprint` tool on one Mac running macOS 27.3.1. Yours will differ.
+
+**Installing `pop` doesn't remove Spotlight.** macOS keeps Siri AI running, and System Integrity Protection blocks
+stopping it. You only get its memory back if you can keep it from starting. You can ask macOS not to start it at the next
+login, but it may turn it back on:
+
+```sh
+launchctl disable gui/$(id -u)/com.apple.campo   # undo: launchctl enable gui/$(id -u)/com.apple.campo
+```
+
+If that works, Spotlight's own window stops opening too. Even if it doesn't, you still get a keyboard-first launcher in one
+file you can read and change.
+
+## Features
+
 - Opens as a single search line; apps show up as you type
 - Fuzzy search: `dvr` finds **D**a**V**inci **R**esolve
 - Apps you open often move up; the boost halves every week
 - Takes the keyboard without deactivating the app you're in
-- About 13 MB of memory when idle, 20 to 30 MB in use (macOS footprint, measured on macOS 27)
 
 ## What you can type
 
