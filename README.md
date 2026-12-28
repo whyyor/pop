@@ -4,10 +4,11 @@ A small, fast app launcher for macOS with an NvChad look. One Swift file, no dep
 
 ![pop](screenshot.png)
 
+- Opens as a single search line; apps show up as you type
 - Fuzzy search: `dvr` finds **D**a**V**inci **R**esolve
 - Apps you open often move up; the boost halves every week
 - Takes the keyboard without deactivating the app you're in
-- About 20 MB of memory (macOS footprint, measured on macOS 27)
+- About 20 to 30 MB of memory (macOS footprint, measured on macOS 27)
 
 ## Install
 
@@ -37,6 +38,11 @@ The interface uses JetBrainsMono Nerd Font Mono. Without it, text falls back to 
 | `Esc` | Close |
 
 A green dot marks running apps.
+
+## Custom icons
+
+Put `<app name in lowercase>.icns` or `.png` in `~/.config/pop/icons`, for example `helium.icns`, then restart `pop`.
+Set `POP_ICONS` to use another folder.
 
 ## Commands
 

@@ -146,7 +146,8 @@ final class LauncherView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    var height: CGFloat { Self.head + CGFloat(max(1, min(rows.count, Self.maxRows))) * Self.rowH + Self.foot }
+    // just the search line until you type
+    var height: CGFloat { query.isEmpty ? Self.head : Self.head + CGFloat(max(1, min(rows.count, Self.maxRows))) * Self.rowH + Self.foot }
 
     func reset(_ text: String = "") {
         apps = scanApps()
@@ -156,7 +157,7 @@ final class LauncherView: NSView {
     }
 
     private func refilter() {
-        rows = rank(query, apps, usage, running: running)
+        rows = query.isEmpty ? [] : rank(query, apps, usage, running: running)
         selected = 0
         top = 0
         onResize()
@@ -227,6 +228,13 @@ final class LauncherView: NSView {
     override func mouseMoved(with e: NSEvent) { if let i = row(at: e), i != selected { selected = i; needsDisplay = true } }
     override func mouseUp(with e: NSEvent) { if let i = row(at: e) { selected = i; open() } }
 
+    // your own icons: <app name in lowercase>.icns or .png in the icons folder
+    private func customIcon(_ path: String) -> NSImage? {
+        let dir = ProcessInfo.processInfo.environment["POP_ICONS"] ?? NSHomeDirectory() + "/.config/pop/icons"
+        let name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()
+        return ["icns", "png"].lazy.compactMap { NSImage(contentsOfFile: "\(dir)/\(name).\($0)") }.first
+    }
+
     // macOS shows a folder when an app is flagged "custom icon" but the icon file is gone; use the app's own icon then
     private func bundleIcon(_ path: String) -> NSImage? {
         var info = [UInt8](repeating: 0, count: 32)
@@ -239,7 +247,7 @@ final class LauncherView: NSView {
     // small bitmaps instead of full icon files, which hold every size up to 1024px
     private func icon(_ path: String) -> NSImage {
         if let i = icons[path] { return i }
-        let full = bundleIcon(path) ?? NSWorkspace.shared.icon(forFile: path)
+        let full = customIcon(path) ?? bundleIcon(path) ?? NSWorkspace.shared.icon(forFile: path)
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 48, pixelsHigh: 48, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                    isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         NSGraphicsContext.saveGraphicsState()
@@ -274,6 +282,13 @@ final class LauncherView: NSView {
         if query.isEmpty { text(styled("Open an app", 17, Chad.grey), x: 62, in: head) }
         fill(Chad.purple, NSRect(x: 51 + typed, y: head.midY - 11, width: 9, height: 22))
 
+        if !query.isEmpty { drawResults(w) }
+
+        Chad.light.setStroke()
+        NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
+    }
+
+    private func drawResults(_ w: CGFloat) {
         if rows.isEmpty {
             text(styled("No app matches", 14, Chad.grey), x: 18, in: NSRect(x: 0, y: Self.head, width: w, height: Self.rowH))
         }
@@ -309,9 +324,6 @@ final class LauncherView: NSView {
         fill(Chad.green, NSRect(x: w - aw - kw, y: foot.minY, width: kw, height: foot.height))
         text(action, x: w - aw, in: foot)
         text(key, x: w - aw - kw, in: foot)
-
-        Chad.light.setStroke()
-        NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
     }
 }
 
