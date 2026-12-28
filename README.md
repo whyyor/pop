@@ -2,7 +2,7 @@
 
 A small, fast launcher for macOS with an NvChad look. One Swift file, no dependencies, no special permissions.
 
-![pop](screenshot.png)
+![pop opening apps, calculating, converting units, searching a site, and showing clipboard history, projects and ports](screenshot.png)
 
 ## Why
 
@@ -115,3 +115,7 @@ pop shot <file.png> [text] save a picture of the window
 ```
 
 Usage counts stay on your Mac, in `~/.local/share/pop/usage.json`.
+
+## License
+
+[MIT](LICENSE): use it, change it and share it, as long as you keep the copyright notice.
