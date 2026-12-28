@@ -17,6 +17,7 @@ enum Chad {
     static let one2 = NSColor(hex: 0x1f222a), light = NSColor(hex: 0x262a33)
     static let fg = NSColor(hex: 0xdedede), grey = NSColor(hex: 0x72696a)
     static let green = NSColor(hex: 0xadda78), purple = NSColor(hex: 0xa8a9eb), red = NSColor(hex: 0xfd6883)
+    static let yellow = NSColor(hex: 0xf9cc6c), orange = NSColor(hex: 0xf38d70), cyan = NSColor(hex: 0x85dacc)
 
     static func mono(_ size: CGFloat, bold: Bool = false) -> NSFont {
         NSFont(name: "JetBrainsMonoNFM-" + (bold ? "Bold" : "Regular"), size: size) ?? .monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
@@ -200,26 +201,164 @@ final class Usage {
 
     init() { if let d = try? Data(contentsOf: file) { entries = (try? JSONDecoder().decode([String: Entry].self, from: d)) ?? [:] } }
 
-    func weight(_ app: AppItem) -> Double {
-        guard let e = entries[app.name] else { return 0 }
+    func weight(_ key: String) -> Double {
+        guard let e = entries[key] else { return 0 }
         return e.weight * pow(0.5, max(0, Date().timeIntervalSince1970 - e.at) / 604_800)
     }
-    func record(_ app: AppItem) {
-        entries[app.name] = Entry(weight: weight(app) + 1, at: Date().timeIntervalSince1970)
+    func record(_ key: String) {
+        entries[key] = Entry(weight: weight(key) + 1, at: Date().timeIntervalSince1970)
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(entries).write(to: file, options: .atomic)
     }
 }
 
-struct Row { let app: AppItem, hits: [Int], score: Double }
+struct Ranked { let app: AppItem, hits: [Int], score: Double }
 
-func rank(_ query: String, _ apps: [AppItem], _ usage: Usage, running: Set<String>) -> [Row] {
-    apps.compactMap { app -> Row? in
+func rank(_ query: String, _ apps: [AppItem], _ usage: Usage, running: Set<String>) -> [Ranked] {
+    apps.compactMap { app -> Ranked? in
         guard let m = fuzzy(query, app.name) else { return nil }
-        let habit = min(log2(1 + usage.weight(app)) * 2, 8) + (running.contains(app.path) ? 0.5 : 0)
-        return Row(app: app, hits: m.hits, score: m.score + habit)
+        let habit = min(log2(1 + usage.weight(app.name)) * 2, 8) + (running.contains(app.path) ? 0.5 : 0)
+        return Ranked(app: app, hits: m.hits, score: m.score + habit)
     }.sorted { $0.score != $1.score ? $0.score > $1.score : $0.app.name.lowercased() < $1.app.name.lowercased() }
 }
+
+// MARK: unit conversion
+
+enum Units {
+    private static let kinds: [[String: Double]] = [
+        ["mm": 0.001, "cm": 0.01, "m": 1, "meter": 1, "metre": 1, "km": 1000, "kilometer": 1000, "kilometre": 1000, "in": 0.0254, "inch": 0.0254, "inches": 0.0254,
+         "ft": 0.3048, "foot": 0.3048, "feet": 0.3048, "yd": 0.9144, "yard": 0.9144, "mi": 1609.344, "mile": 1609.344],
+        ["mg": 1e-6, "g": 0.001, "gram": 0.001, "kg": 1, "kilo": 1, "kilogram": 1, "tonne": 1000, "oz": 0.028349523125, "ounce": 0.028349523125,
+         "lb": 0.45359237, "lbs": 0.45359237, "pound": 0.45359237, "stone": 6.35029318],
+        ["ml": 0.001, "l": 1, "liter": 1, "litre": 1, "tsp": 0.00492892159375, "tbsp": 0.01478676478125, "cup": 0.2365882365, "pint": 0.473176473, "gal": 3.785411784, "gallon": 3.785411784],
+        ["m/s": 1, "km/h": 1 / 3.6, "kmh": 1 / 3.6, "kph": 1 / 3.6, "mph": 0.44704, "knot": 1852 / 3600],
+        ["ms": 0.001, "s": 1, "sec": 1, "second": 1, "min": 60, "minute": 60, "h": 3600, "hr": 3600, "hour": 3600, "day": 86400, "week": 604_800],
+        ["bit": 0.125, "b": 1, "byte": 1, "kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12, "kib": 1024, "mib": 1_048_576, "gib": 1_073_741_824, "tib": 1_099_511_627_776,
+         "kbit": 125, "mbit": 125_000, "gbit": 125_000_000],
+        ["sqm": 1, "sqft": 0.09290304, "acre": 4046.8564224, "hectare": 10_000, "sqkm": 1e6],
+    ]
+    private static let degrees = ["c": "c", "celsius": "c", "f": "f", "fahrenheit": "f", "k": "k", "kelvin": "k"]
+
+    private static func factor(_ unit: String, in kind: [String: Double]) -> Double? { kind[unit] ?? (unit.hasSuffix("s") ? kind[String(unit.dropLast())] : nil) }
+
+    // "5 miles in km": the last in/to splits it, so "5 in in cm" works
+    static func convert(_ text: String) -> (value: Double, unit: String)? {
+        let t = text.lowercased().replacingOccurrences(of: "°", with: "")
+        guard let split = [" in ", " to "].compactMap({ t.range(of: $0, options: .backwards) }).max(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
+        let left = t[..<split.lowerBound].trimmingCharacters(in: .whitespaces), to = t[split.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard let end = left.range(of: #"^-?[\d.,]+"#, options: .regularExpression)?.upperBound,
+              let n = Double(left[..<end].replacingOccurrences(of: ",", with: "")) else { return nil }
+        let from = left[end...].trimmingCharacters(in: .whitespaces)
+
+        if let a = degrees[from], let b = degrees[to] {
+            let c = a == "f" ? (n - 32) / 1.8 : a == "k" ? n - 273.15 : n
+            return (tidy(b == "f" ? c * 1.8 + 32 : b == "k" ? c + 273.15 : c), b == "k" ? "K" : "°" + b.uppercased())
+        }
+        for kind in kinds { if let a = factor(from, in: kind), let b = factor(to, in: kind) { return (tidy(n * a / b), to) } }
+        return nil
+    }
+    private static func tidy(_ v: Double) -> Double { Double(String(format: "%.8g", v)) ?? v }
+}
+
+// MARK: settings
+
+// ~/.config/pop/config.json (or POP_CONFIG); read again every time pop opens
+struct Config: Decodable {
+    var projects: [String]?, openProject: [String]?, links: [String: [String]]?
+
+    static func load() -> Config {
+        let path = ProcessInfo.processInfo.environment["POP_CONFIG"] ?? NSHomeDirectory() + "/.config/pop/config.json"
+        guard let d = FileManager.default.contents(atPath: path) else { return Config() }
+        do { return try JSONDecoder().decode(Config.self, from: d) } catch { print("config ignored: \(error)"); return Config() }
+    }
+    var projectFolders: [String] { (projects ?? ["~/Projects"]).map { ($0 as NSString).expandingTildeInPath } }
+    var projectCommand: [String] { openProject ?? ["/usr/bin/open", "-a", "Terminal", "{dir}"] }
+    var quicklinks: [String: [String]] { links ?? ["gh": ["GitHub", "https://github.com/search?q={q}"], "g": ["Google", "https://www.google.com/search?q={q}"], "yt": ["YouTube", "https://www.youtube.com/results?search_query={q}"]] }
+}
+
+// MARK: clipboard history (memory only; gone when pop quits)
+
+final class Clipboard {
+    struct Item { let text: String, at: Date }
+    private(set) var items: [Item] = []
+    private var seen = NSPasteboard.general.changeCount, timer: Timer?
+
+    // password managers mark what shouldn't be kept
+    private static let skip = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType", "com.agilebits.onepassword"].map { NSPasteboard.PasteboardType(rawValue: $0) }
+
+    func watch() {
+        timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.check() }
+        timer?.tolerance = 0.3
+    }
+    func check() {
+        let pb = NSPasteboard.general
+        guard pb.changeCount != seen else { return }
+        seen = pb.changeCount
+        guard let types = pb.types, !types.contains(where: Self.skip.contains), let s = pb.string(forType: .string) else { return }
+        add(s)
+    }
+    func add(_ s: String) {
+        guard !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, s.utf8.count <= 200_000 else { return }
+        items.removeAll { $0.text == s }
+        items.insert(Item(text: s, at: Date()), at: 0)
+        var bytes = 0
+        items = Array(items.prefix(200).prefix { bytes += $0.text.utf8.count; return bytes <= 4_000_000 })
+    }
+    func remove(_ s: String) { items.removeAll { $0.text == s } }
+
+    static func copy(_ s: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s, forType: .string)
+    }
+}
+
+// MARK: listening ports
+
+struct Port { let number: Int, pid: pid_t, name: String, folder: String }
+
+func listeningPorts() -> [Port] {
+    let p = Process(), out = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+    p.arguments = ["-nP", "+c", "0", "-a", "-u", String(getuid()), "-iTCP", "-sTCP:LISTEN", "-Fpcn"]
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return [] }
+    let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    p.waitUntilExit()
+
+    var found: [String: Port] = [:], pid: pid_t = 0, name = ""
+    for line in text.split(separator: "\n") {
+        let v = line.dropFirst()
+        switch line.first {
+        case "p": pid = pid_t(v) ?? 0
+        case "c": name = v.replacingOccurrences(of: "\\x20", with: " ")
+        case "n": if pid > 0, let n = v.split(separator: ":").last.flatMap({ Int($0) }) { found["\(pid):\(n)"] = Port(number: n, pid: pid, name: name, folder: folder(of: pid)) }
+        default: break
+        }
+    }
+    return found.values.sorted { ($0.number, $0.pid) < ($1.number, $1.pid) }
+}
+
+// the folder a program was started in, which tells one "node" from another
+func folder(of pid: pid_t) -> String {
+    var info = proc_vnodepathinfo()
+    guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, Int32(MemoryLayout.size(ofValue: info))) > 0 else { return "" }
+    let path = withUnsafeBytes(of: &info.pvi_cdir.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+    return path == "/" ? "" : (path as NSString).abbreviatingWithTildeInPath
+}
+
+// MARK: rows (every feature fills the same list)
+
+struct Row {
+    var title: String, detail = "", hits: [Int] = []
+    var glyph = "", color = Chad.purple, iconPath: String?
+    var dot = false, big = false
+    var verb = "open", confirm = false, keepOpen = false
+    var clip: String?
+    var run: () -> Void
+}
+
+struct Page { var mode = "LAUNCH", color = Chad.purple, rows: [Row] = [], total: Int?, empty = "No app matches" }
 
 // MARK: window
 
@@ -231,54 +370,176 @@ final class LauncherView: NSView {
     static let width: CGFloat = 620, head: CGFloat = 54, rowH: CGFloat = 40, foot: CGFloat = 28, maxRows = 8
     var onClose: () -> Void = {}, onResize: () -> Void = {}
     private let usage = Usage()
-    private var apps: [AppItem] = [], running: Set<String> = [], rows: [Row] = [], icons: [String: NSImage] = [:]
-    private var query = "", selected = 0, top = 0, answer: Double?
+    let clipboard = Clipboard()
+    private var apps: [AppItem] = [], running: Set<String> = [], icons: [String: NSImage] = [:], config = Config()
+    private var ports: [Port]?, loadingPorts = false, asked: Set<pid_t> = []
+    private var query = "", page = Page(), selected = 0, top = 0, armed = false
+    private var rows: [Row] { page.rows }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     // just the search line until you type
-    var height: CGFloat { query.isEmpty ? Self.head : Self.head + CGFloat(answer != nil ? 1 : max(1, min(rows.count, Self.maxRows))) * Self.rowH + Self.foot }
+    var height: CGFloat { query.isEmpty ? Self.head : Self.head + CGFloat(max(1, min(rows.count, Self.maxRows))) * Self.rowH + Self.foot }
 
     func reset(_ text: String = "") {
         apps = scanApps()
+        config = Config.load()
+        ports = nil
+        asked = []
+        clipboard.check()
         running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.path })
         query = text
         refilter()
     }
 
-    private func refilter() {
-        rows = query.isEmpty ? [] : rank(query, apps, usage, running: running)
-        answer = Calculator.solve(query).flatMap { $0.sure || rows.isEmpty ? $0.value : nil }
-        if answer != nil { rows = [] }
-        selected = 0
-        top = 0
+    private func refilter(keepPlace: Bool = false) {
+        page = results()
+        selected = keepPlace ? min(selected, max(0, rows.count - 1)) : 0
+        top = keepPlace ? min(top, selected) : 0
+        armed = false
         onResize()
         needsDisplay = true
     }
 
+    // the first word picks the feature; everything else is math, units or an app
+    private func results() -> Page {
+        let word = String(query.prefix { $0 != " " }).lowercased(), rest = query.dropFirst(word.count).trimmingCharacters(in: .whitespaces), spaced = query.contains(" ")
+        switch word {
+        case "": return Page()
+        case "?": return help()
+        case "clip": return clips(rest)
+        case "port", "ports": return portList(rest)
+        case "proj": return projects(rest)
+        case "p" where spaced: return projects(rest)
+        default: break
+        }
+        if spaced, let link = config.quicklinks[word], link.count == 2 { return Page(mode: "WEB", color: Chad.cyan, rows: [linkRow(link, rest)]) }
+
+        if let c = Units.convert(query) { return answer(Calculator.format(c.value, grouped: true) + " " + c.unit, copy: Calculator.format(c.value, grouped: false)) }
+        let found = rank(query, apps, usage, running: running)
+        if let m = Calculator.solve(query), m.sure || found.isEmpty { return answer(Calculator.format(m.value, grouped: true), copy: Calculator.format(m.value, grouped: false)) }
+        return Page(rows: found.map(appRow), total: apps.count)
+    }
+
+    private func answer(_ shown: String, copy: String) -> Page {
+        Page(mode: "CALC", color: Chad.green, rows: [Row(title: shown, glyph: "\u{F01FC}", color: Chad.green, big: true, verb: "copy") { Clipboard.copy(copy) }])
+    }
+
+    private func appRow(_ r: Ranked) -> Row {
+        let app = r.app, isRunning = running.contains(app.path)
+        return Row(title: app.name, hits: r.hits, iconPath: app.path, dot: isRunning, verb: isRunning ? "switch" : "open") { [usage] in
+            usage.record(app.name)
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app.path), configuration: .init()) { _, err in
+                if let err { print("could not open \(app.name): \(err.localizedDescription)") }
+            }
+        }
+    }
+
+    private func linkRow(_ link: [String], _ text: String) -> Row {
+        let q = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        let home = link[1].range(of: #"^\w+://[^/]+"#, options: .regularExpression).map { String(link[1][$0]) } ?? link[1]
+        return Row(title: text.isEmpty ? "Open \(link[0])" : "\(link[0]): \(text)", glyph: "\u{F059F}", color: Chad.cyan) {
+            if let u = URL(string: text.isEmpty ? home : link[1].replacingOccurrences(of: "{q}", with: q)) { NSWorkspace.shared.open(u) }
+        }
+    }
+
+    private func clips(_ filter: String) -> Page {
+        let found = clipboard.items.filter { filter.isEmpty || $0.text.range(of: filter, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        let rows = found.map { item in
+            Row(title: item.text.prefix(300).split(whereSeparator: \.isWhitespace).joined(separator: " "), detail: age(item.at), glyph: "\u{F0147}", color: Chad.yellow, verb: "copy", clip: item.text) { Clipboard.copy(item.text) }
+        }
+        return Page(mode: "CLIP", color: Chad.yellow, rows: rows, total: clipboard.items.count, empty: clipboard.items.isEmpty ? "Nothing copied yet" : "No match")
+    }
+    private func age(_ d: Date) -> String {
+        let s = Int(Date().timeIntervalSince(d))
+        return s < 60 ? "now" : s < 3600 ? "\(s / 60)m" : s < 86400 ? "\(s / 3600)h" : "\(s / 86400)d"
+    }
+
+    private func portList(_ filter: String) -> Page {
+        if ports == nil { loadPorts() }
+        let found = (ports ?? []).filter { filter.isEmpty || String($0.number).hasPrefix(filter) || $0.name.lowercased().contains(filter.lowercased()) }
+        let rows = found.map { p in
+            Row(title: "\(p.number)  \(p.name)", detail: p.folder, glyph: "\u{F0318}", color: Chad.orange, verb: asked.contains(p.pid) ? "force stop" : "stop", confirm: true, keepOpen: true) { [weak self] in self?.stop(p) }
+        }
+        return Page(mode: "PORTS", color: Chad.orange, rows: rows, total: ports?.count, empty: ports == nil ? "Looking…" : filter.isEmpty ? "Nothing is listening" : "Nothing is listening on \(filter)")
+    }
+    private func loadPorts() {
+        guard !loadingPorts else { return }
+        loadingPorts = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let list = listeningPorts()
+            DispatchQueue.main.async {
+                self.loadingPorts = false
+                self.ports = list
+                if self.page.mode == "PORTS" { self.refilter(keepPlace: true) }
+            }
+        }
+    }
+    // asks nicely first (SIGTERM); a second stop on the same program forces it
+    private func stop(_ p: Port) {
+        kill(p.pid, asked.insert(p.pid).inserted ? SIGTERM : SIGKILL)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.loadPorts() }
+    }
+
+    private func projects(_ filter: String) -> Page {
+        let fm = FileManager.default
+        let all = config.projectFolders.flatMap { dir in ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.map { (name: $0, path: dir + "/" + $0) } }
+            .filter { var d: ObjCBool = false; return fm.fileExists(atPath: $0.path, isDirectory: &d) && d.boolValue }
+        let found = all.compactMap { p in fuzzy(filter, p.name).map { (p: p, hits: $0.hits, score: $0.score + min(log2(1 + usage.weight("project:" + p.name)) * 2, 8)) } }
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.p.name.lowercased() < $1.p.name.lowercased() }
+        let command = config.projectCommand
+        let rows = found.map { f in
+            Row(title: f.p.name, detail: ((f.p.path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath, hits: f.hits, glyph: "\u{F024B}", color: Chad.purple) { [usage] in
+                usage.record("project:" + f.p.name)
+                let run = Process()
+                run.executableURL = URL(fileURLWithPath: (command[0] as NSString).expandingTildeInPath)
+                run.arguments = command.dropFirst().map { $0.replacingOccurrences(of: "{dir}", with: f.p.path) }
+                do { try run.run() } catch { print("could not open \(f.p.name): \(error.localizedDescription)") }
+            }
+        }
+        return Page(mode: "PROJECTS", rows: rows, total: all.count, empty: all.isEmpty ? "No projects found" : "No project matches")
+    }
+
+    private func help() -> Page {
+        let modes = [("clip ", "clip", "Clipboard history", "\u{F0147}", Chad.yellow), ("p ", "p name", "Open a project", "\u{F024B}", Chad.purple),
+                     ("port ", "port 3000", "See and stop what uses a port", "\u{F0318}", Chad.orange), ("", "24 plus 4", "Calculator", "\u{F01FC}", Chad.green),
+                     ("", "5 miles in km", "Unit conversion", "\u{F01FC}", Chad.green)]
+        let links = config.quicklinks.sorted { $0.key < $1.key }.filter { $0.value.count == 2 }.map { ($0.key + " ", $0.key + " text", "Search " + $0.value[0], "\u{F059F}", Chad.cyan) }
+        return Page(mode: "HELP", rows: (modes + links).map { m in
+            Row(title: m.1, detail: m.2, glyph: m.3, color: m.4, verb: "try", keepOpen: true) { [weak self] in
+                self?.query = m.0.isEmpty ? m.1 : m.0
+                self?.refilter()
+            }
+        }, total: nil)
+    }
+
     private func move(_ d: Int) {
         guard !rows.isEmpty else { return }
-        selected = (selected + d + rows.count) % rows.count
+        select((selected + d + rows.count) % rows.count)
+    }
+    private func select(_ i: Int) {
+        selected = i
+        armed = false
         top = min(max(top, selected - Self.maxRows + 1), selected)
         needsDisplay = true
     }
 
     private func open() {
-        if let answer {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(Calculator.format(answer, grouped: false), forType: .string)
-            onClose()
-            return
-        }
         guard rows.indices.contains(selected) else { return }
-        let app = rows[selected].app
-        usage.record(app)
-        onClose()
-        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app.path), configuration: .init()) { _, err in
-            if let err { print("could not open \(app.name): \(err.localizedDescription)") }
-        }
+        let row = rows[selected]
+        if row.confirm && !armed { armed = true; needsDisplay = true; return }
+        armed = false
+        if !row.keepOpen { onClose() }
+        row.run()
+        needsDisplay = true
+    }
+
+    private func forgetClip() {
+        guard rows.indices.contains(selected), let c = rows[selected].clip else { return }
+        clipboard.remove(c)
+        refilter(keepPlace: true)
     }
 
     override func keyDown(with e: NSEvent) {
@@ -299,6 +560,7 @@ final class LauncherView: NSView {
                 case "p", "k": move(-1)
                 case "u": query = ""; refilter()
                 case "w": dropWord(); refilter()
+                case "x": forgetClip()
                 case "c", "[": onClose()
                 default: break
                 }
@@ -325,8 +587,8 @@ final class LauncherView: NSView {
         let i = top + Int(y / Self.rowH)
         return rows.indices.contains(i) ? i : nil
     }
-    override func mouseMoved(with e: NSEvent) { if let i = row(at: e), i != selected { selected = i; needsDisplay = true } }
-    override func mouseUp(with e: NSEvent) { if answer != nil { open() } else if let i = row(at: e) { selected = i; open() } }
+    override func mouseMoved(with e: NSEvent) { if let i = row(at: e), i != selected { select(i) } }
+    override func mouseUp(with e: NSEvent) { if let i = row(at: e) { if i != selected { select(i) }; open() } }
 
     // your own icons: <app name in lowercase>.icns or .png in the icons folder
     private func customIcon(_ path: String) -> NSImage? {
@@ -379,7 +641,7 @@ final class LauncherView: NSView {
         fill(Chad.black2, head)
         text(styled("\u{F0349}", 20, Chad.purple), x: 18, in: head)
         let typed = query.isEmpty ? 0 : text(styled(query, 17, Chad.fg), x: 50, in: head)
-        if query.isEmpty { text(styled("Open an app", 17, Chad.grey), x: 62, in: head) }
+        if query.isEmpty { text(styled("Open an app, or ? for more", 17, Chad.grey), x: 62, in: head) }
         fill(Chad.purple, NSRect(x: 51 + typed, y: head.midY - 11, width: 9, height: 22))
 
         if !query.isEmpty { drawResults(w) }
@@ -389,47 +651,57 @@ final class LauncherView: NSView {
     }
 
     private func drawResults(_ w: CGFloat) {
-        if let answer {
-            let r = NSRect(x: 0, y: Self.head, width: w, height: Self.rowH)
-            fill(Chad.one2, r)
-            fill(Chad.green, NSRect(x: 0, y: r.minY, width: 3, height: r.height))
-            text(styled("\u{F01FC}", 20, Chad.green), x: 18, in: r)
-            text(styled(Calculator.format(answer, grouped: true), 17, Chad.fg, bold: true), x: 52, in: r)
-        } else if rows.isEmpty {
-            text(styled("No app matches", 14, Chad.grey), x: 18, in: NSRect(x: 0, y: Self.head, width: w, height: Self.rowH))
-        }
+        if rows.isEmpty { text(styled(page.empty, 14, Chad.grey), x: 18, in: NSRect(x: 0, y: Self.head, width: w, height: Self.rowH)) }
         for (slot, i) in (top..<min(top + Self.maxRows, rows.count)).enumerated() {
-            let r = NSRect(x: 0, y: Self.head + CGFloat(slot) * Self.rowH, width: w, height: Self.rowH), app = rows[i].app
+            let r = NSRect(x: 0, y: Self.head + CGFloat(slot) * Self.rowH, width: w, height: Self.rowH), row = rows[i]
             if i == selected {
                 fill(Chad.one2, r)
-                fill(Chad.purple, NSRect(x: 0, y: r.minY, width: 3, height: r.height))
+                fill(row.color, NSRect(x: 0, y: r.minY, width: 3, height: r.height))
             }
-            icon(app.path).draw(in: NSRect(x: 16, y: r.midY - 12, width: 24, height: 24), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            let name = styled(app.name, 14, Chad.fg, bold: i == selected)
-            let chars = Array(app.name)
-            for h in rows[i].hits {
+            if let path = row.iconPath {
+                icon(path).draw(in: NSRect(x: 16, y: r.midY - 12, width: 24, height: 24), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            } else { text(styled(row.glyph, 20, row.color), x: 18, in: r) }
+
+            var end = w - 18
+            if row.dot { end -= text(styled("\u{F444}", 11, Chad.green), x: end, in: r, right: true) + 10 }
+            if !row.detail.isEmpty {
+                let d = styled(row.detail, 12, Chad.grey), dw = min(d.size().width, w * 0.45)
+                fit(d, NSRect(x: end - dw, y: r.minY, width: dw + 1, height: r.height), .byTruncatingHead)
+                end -= dw + 14
+            }
+            let name = styled(row.title, row.big ? 17 : 14, Chad.fg, bold: i == selected)
+            let chars = Array(row.title)
+            for h in row.hits {
                 let at = String(chars[..<h]).utf16.count
                 name.addAttribute(.foregroundColor, value: Chad.purple, range: NSRange(location: at, length: String(chars[h]).utf16.count))
             }
-            text(name, x: 52, in: r)
-            if running.contains(app.path) { text(styled("\u{F444}", 11, Chad.green), x: w - 18, in: r, right: true) }
+            fit(name, NSRect(x: 52, y: r.minY, width: end - 52, height: r.height), .byTruncatingTail)
         }
 
         // statusline: mode block, count, action block
         let foot = NSRect(x: 0, y: bounds.height - Self.foot, width: w, height: Self.foot)
         fill(Chad.black2, foot)
-        let mode = styled(answer != nil ? " CALC " : " LAUNCH ", 12, Chad.black, bold: true)
-        fill(answer != nil ? Chad.green : rows.isEmpty ? Chad.red : Chad.purple, NSRect(x: 0, y: foot.minY, width: mode.size().width + 8, height: foot.height))
+        let mode = styled(" \(page.mode) ", 12, Chad.black, bold: true)
+        fill(rows.isEmpty ? Chad.red : page.color, NSRect(x: 0, y: foot.minY, width: mode.size().width + 8, height: foot.height))
         let x = text(mode, x: 4, in: foot) + 20
-        if answer == nil { text(styled("\(rows.count)/\(apps.count)", 12, Chad.grey), x: x, in: foot) }
-        let isRunning = rows.indices.contains(selected) && running.contains(rows[selected].app.path)
-        let action = styled(answer != nil ? " copy " : isRunning ? " switch " : " open ", 12, Chad.fg)
+        if let total = page.total { text(styled("\(rows.count)/\(total)" + (page.mode == "CLIP" && !rows.isEmpty ? "   ctrl-x forget" : ""), 12, Chad.grey), x: x, in: foot) }
+        guard rows.indices.contains(selected) else { return }
+        let action = styled(armed ? " again to \(rows[selected].verb) " : " \(rows[selected].verb) ", 12, Chad.fg)
         let key = styled(" \u{F0311} ", 12, Chad.black, bold: true)
         let aw = action.size().width, kw = key.size().width
         fill(Chad.light, NSRect(x: w - aw, y: foot.minY, width: aw, height: foot.height))
-        fill(Chad.green, NSRect(x: w - aw - kw, y: foot.minY, width: kw, height: foot.height))
+        fill(armed ? Chad.red : Chad.green, NSRect(x: w - aw - kw, y: foot.minY, width: kw, height: foot.height))
         text(action, x: w - aw, in: foot)
         text(key, x: w - aw - kw, in: foot)
+    }
+
+    // one line that ends in … when it's too long
+    private func fit(_ s: NSMutableAttributedString, _ r: NSRect, _ mode: NSLineBreakMode) {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = mode
+        s.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: s.length))
+        let h = s.size().height
+        s.draw(with: NSRect(x: r.minX, y: r.minY + (r.height - h) / 2, width: r.width, height: h), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 }
 
@@ -452,6 +724,7 @@ final class Launcher: NSObject, NSWindowDelegate {
         panel.delegate = self
         view.onClose = { [weak self] in self?.panel.orderOut(nil) }
         view.onResize = { [weak self] in self?.fit() }
+        view.clipboard.watch()
     }
 
     func toggle() {
@@ -498,7 +771,9 @@ case "search":
     for r in rank(q, scanApps(), Usage(), running: []).prefix(8) { print(String(format: "%6.2f  %@", r.score, r.app.name)) }
 
 case "calc":
-    guard let r = Calculator.solve(args.dropFirst().joined(separator: " ")) else { print("not math"); exit(1) }
+    let q = args.dropFirst().joined(separator: " ")
+    if let c = Units.convert(q) { print(Calculator.format(c.value, grouped: false), c.unit); break }
+    guard let r = Calculator.solve(q) else { print("not math"); exit(1) }
     print(Calculator.format(r.value, grouped: false))
 
 case "shot" where args.count > 1:

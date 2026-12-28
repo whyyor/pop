@@ -1,15 +1,30 @@
 # pop
 
-A small, fast app launcher for macOS with an NvChad look. One Swift file, no dependencies, no special permissions.
+A small, fast launcher for macOS with an NvChad look. One Swift file, no dependencies, no special permissions.
 
 ![pop](screenshot.png)
 
 - Opens as a single search line; apps show up as you type
 - Fuzzy search: `dvr` finds **D**a**V**inci **R**esolve
-- Calculator: type `24+4`, `24 plus 4`, `20% of 80` or `sqrt(2)`; Enter copies the answer
 - Apps you open often move up; the boost halves every week
 - Takes the keyboard without deactivating the app you're in
-- About 20 to 30 MB of memory (macOS footprint, measured on macOS 27)
+- About 13 MB of memory when idle, 20 to 30 MB in use (macOS footprint, measured on macOS 27)
+
+## What you can type
+
+| Type | What it does |
+|---|---|
+| `sys` | Find an app |
+| `24 plus 4`, `20% of 80`, `sqrt(2)` | Calculator; Enter copies the answer |
+| `5 miles in km`, `100f to c`, `1 gib in mb` | Unit conversion |
+| `clip`, `clip text` | Clipboard history; `Ctrl-x` forgets an entry |
+| `port`, `port 3000` | What's listening on a port; Enter twice stops it |
+| `p name` | Open a project folder |
+| `gh text` | Search a site (your own list) |
+| `?` | Show all of this |
+
+Clipboard history keeps the last 200 texts in memory only, so it's gone when `pop` quits. It skips anything a password
+manager marks as private.
 
 ## Install
 
@@ -40,6 +55,22 @@ The interface uses JetBrainsMono Nerd Font Mono. Without it, text falls back to 
 
 A green dot marks running apps.
 
+## Settings
+
+Optional, in `~/.config/pop/config.json` (or the file in `POP_CONFIG`). Changes apply the next time `pop` opens.
+
+```json
+{
+  "projects": ["~/Projects"],
+  "openProject": ["/usr/bin/open", "-a", "Terminal", "{dir}"],
+  "links": {
+    "gh": ["GitHub", "https://github.com/search?q={q}"]
+  }
+}
+```
+
+`openProject` is the program to run and its arguments. Use the program's full path.
+
 ## Custom icons
 
 Put `<app name in lowercase>.icns` or `.png` in `~/.config/pop/icons`, for example `helium.icns`, then restart `pop`.
@@ -51,7 +82,7 @@ Set `POP_ICONS` to use another folder.
 pop                        toggle the window
 pop daemon [--key combo]   run in the background
 pop search <text>          print the ranking with scores
-pop calc <math>            print the answer
+pop calc <math or units>   print the answer
 pop shot <file.png> [text] save a picture of the window
 ```
 
